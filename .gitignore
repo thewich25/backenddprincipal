@@ -1,0 +1,26 @@
+node_modules/
+
+# Entorno local
+
+.env.local
+.env.*.local
+
+# Logs y temporales
+logs/
+*.log
+tmp/
+temp/
+
+# Sesiones/cache de WhatsApp Web
+.wwebjs_auth/
+.wwebjs_cache/
+
+# Archivos generados por el sistema
+pdfs/
+microservices/academia/comprobantes_firmados/
+middleware/capturas/
+
+# Archivos del sistema
+.DS_Store
+Thumbs.db
+desktop.ini
