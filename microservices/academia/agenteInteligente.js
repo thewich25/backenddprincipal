@@ -4,7 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const axios = require('axios'); // Para llamadas HTTP directas
+const { GoogleGenerativeAI } = require('@google/generative-ai');
 const pool = require('./config');
 const {
   obtenerTextosDocumentosActivos,
@@ -253,7 +253,6 @@ function dividirTextoEnChunks(texto, chunkSize = 1200, chunkOverlap = 200) {
 // Configuración
 const RUTA_REGLAMENTO = path.join(__dirname, 'reglamento.txt');
 const RUTA_LOGS = path.join(__dirname, '..', '..', 'logs_consultas.json');
-const RUTA_GEMINI_KEY = path.join(__dirname, '..', '..', '..', 'gemini.txt');
 const RUTA_CLAVE_TXT = path.join(__dirname, '..', '..', '..', 'clave.txt');
 
 // Cargar variables de entorno sin logs
@@ -266,26 +265,31 @@ try {
   // dotenv ya puede estar cargado, continuar
 }
 
-// Configuración del servicio de IA
-function obtenerClaveOpenRouter() {
-  // 1. Intentar desde variable de entorno
-  if (process.env.OPENROUTER_API_KEY) {
-    return process.env.OPENROUTER_API_KEY.trim();
+// Configuración del servicio de IA (Google AI Studio / Gemini)
+function obtenerClaveGemini() {
+  // Solo variable dedicada en .env / entorno
+  if (process.env.GEMINI_API_KEY) {
+    return process.env.GEMINI_API_KEY.trim();
   }
-
-  // 2. Clave por defecto proporcionada
-  return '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';
+  return '';
 }
 
-const OPENROUTER_API_KEY = obtenerClaveOpenRouter();
-const OPENROUTER_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
-const OPENROUTER_MODEL_PRINCIPAL = 'google/gemini-2.0-flash-001';
-const OPENROUTER_FALLBACK_MODELS = [
-  'openai/gpt-4o-mini',
-  'anthropic/claude-3.5-sonnet',
-  'anthropic/claude-3-haiku-20240307',
-];
-const OPENROUTER_MAX_RETRIES = 3;
+function parsearListaModelos(valor) {
+  if (!valor || typeof valor !== 'string') return [];
+  return valor
+    .split(',')
+    .map((m) => m.trim())
+    .filter(Boolean);
+}
+
+const GEMINI_API_KEY = obtenerClaveGemini();
+const GEMINI_MODEL_PRINCIPAL = (process.env.GEMINI_MODEL || 'gemini-2.0-flash').trim();
+const MODELOS_FALLBACK_DESDE_ENV = parsearListaModelos(process.env.GEMINI_FALLBACK_MODELS);
+const GEMINI_FALLBACK_MODELS = MODELOS_FALLBACK_DESDE_ENV.length
+  ? MODELOS_FALLBACK_DESDE_ENV
+  : ['gemini-1.5-flash', 'gemini-1.5-pro'];
+const GEMINI_MAX_RETRIES = Math.max(1, parseInt(process.env.GEMINI_MAX_RETRIES, 10) || 3);
+const geminiClient = GEMINI_API_KEY ? new GoogleGenerativeAI(GEMINI_API_KEY) : null;
 // Variables globales
 let modeloEmbeddings = null;
 let docsReglamento = [];
@@ -925,122 +929,84 @@ async function obtenerEsquemaBd(pool) {
   }
 }
 
-// Llamar al servicio de IA
-async function llamarOpenRouter(prompt, maxTokens = 2000) {
-  const modelos = [OPENROUTER_MODEL_PRINCIPAL, ...OPENROUTER_FALLBACK_MODELS];
+// Llamar al servicio de IA (Google Gemini vía AI Studio)
+async function llamarGemini(prompt, maxTokens = 2000) {
+  if (!geminiClient) {
+    throw new Error('Falta GEMINI_API_KEY en el entorno para usar el agente inteligente.');
+  }
+
+  const modelos = [GEMINI_MODEL_PRINCIPAL, ...GEMINI_FALLBACK_MODELS];
+  const reintentosPorModelo = Math.max(1, GEMINI_MAX_RETRIES);
 
   for (let i = 0; i < modelos.length; i++) {
     const modelo = modelos[i];
-    try {
-      // Primera llamada con tokens generosos
-      const response = await axios.post(
-        OPENROUTER_ENDPOINT,
-        {
-          model: modelo,
-          messages: [
-            {
-              role: 'user',
-              content: prompt
-            }
-          ],
-          max_tokens: Math.max(maxTokens, 4000), // Mínimo 4000 tokens para respuestas completas
-          temperature: 0.1,
-          top_p: 0.9,
-        },
-        {
-          headers: {
-            'Authorization': `Bearer ${OPENROUTER_API_KEY}`,
-            'Content-Type': 'application/json',
-            'HTTP-Referer': 'https://unidadeducativaemi.com',
-            'X-Title': 'API-PDF-OPENROUTER'
-          },
-          timeout: 120000 // 120 segundos
-        }
-      );
 
-      if (response.data && response.data.choices && response.data.choices[0]) {
-        let texto = response.data.choices[0].message?.content?.trim() || '';
-        const finishReason = response.data.choices[0].finish_reason;
-        
-        // Si la respuesta fue truncada por límite de tokens, intentar continuar
-        if (finishReason === 'length' && texto.length > 0) {
-          console.log('⚠️ [OpenRouter] Respuesta truncada, intentando continuar...');
-          
+    for (let intento = 1; intento <= reintentosPorModelo; intento++) {
+      try {
+        const model = geminiClient.getGenerativeModel({ model: modelo });
+        const result = await model.generateContent({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: {
+            maxOutputTokens: Math.max(maxTokens, 4000),
+            temperature: 0.1,
+            topP: 0.9
+          }
+        });
+
+        let texto = result?.response?.text?.()?.trim() || '';
+        const finishReason = result?.response?.candidates?.[0]?.finishReason;
+
+        // Si se corta por tokens, intentar continuación
+        if (finishReason === 'MAX_TOKENS' && texto.length > 0) {
           try {
-            // Segunda llamada para continuar la respuesta
-            const continuacion = await axios.post(
-              OPENROUTER_ENDPOINT,
-              {
-                model: modelo,
-                messages: [
-                  { role: 'user', content: prompt },
-                  { role: 'assistant', content: texto },
-                  { role: 'user', content: 'Continúa la respuesta anterior desde donde te quedaste. Solo continúa, no repitas lo que ya dijiste.' }
-                ],
-                max_tokens: 3000,
+            const continuation = await model.generateContent({
+              contents: [
+                { role: 'user', parts: [{ text: prompt }] },
+                { role: 'model', parts: [{ text: texto }] },
+                {
+                  role: 'user',
+                  parts: [{ text: 'Continúa la respuesta anterior desde donde te quedaste. Solo continúa, no repitas.' }]
+                }
+              ],
+              generationConfig: {
+                maxOutputTokens: 3000,
                 temperature: 0.1,
-                top_p: 0.9,
-              },
-              {
-                headers: {
-                  'Authorization': `Bearer ${OPENROUTER_API_KEY}`,
-                  'Content-Type': 'application/json',
-                  'HTTP-Referer': 'https://unidadeducativaemi.com',
-                  'X-Title': 'API-PDF-OPENROUTER'
-                },
-                timeout: 60000
+                topP: 0.9
               }
-            );
-            
-            if (continuacion.data?.choices?.[0]?.message?.content) {
-              const textoContinuacion = continuacion.data.choices[0].message.content.trim();
-              texto = texto + '\n' + textoContinuacion;
-              console.log('✅ [OpenRouter] Respuesta completada');
-            }
-          } catch (contError) {
-            console.warn('⚠️ [OpenRouter] No se pudo continuar la respuesta:', contError.message);
+            });
+            const extra = continuation?.response?.text?.()?.trim() || '';
+            if (extra) texto = `${texto}\n${extra}`;
+          } catch (_) {
+            // Si falla la continuación, devolver lo obtenido
           }
         }
-        
-        if (texto) {
-          return texto;
+
+        if (texto) return texto;
+      } catch (apiError) {
+        const errorMsg = (apiError?.message || '').toLowerCase();
+        const esUltimoIntento = intento === reintentosPorModelo;
+        const esUltimoModelo = i === modelos.length - 1;
+        const errorRecuperable =
+          errorMsg.includes('quota') ||
+          errorMsg.includes('rate') ||
+          errorMsg.includes('429') ||
+          errorMsg.includes('overload') ||
+          errorMsg.includes('temporarily unavailable');
+
+        if (errorRecuperable && !esUltimoIntento) {
+          continue;
         }
-      }
-    } catch (apiError) {
-      const errorMsg = apiError.response?.data?.error?.message || apiError.message;
-      const statusCode = apiError.response?.status;
 
-      // Si es error de cuota o sobrecarga (429)
-      if (statusCode === 429 || errorMsg.includes('quota') || errorMsg.includes('overload') || errorMsg.includes('rate limit')) {
-        // Intentar siguiente modelo silenciosamente
-        continue;
-      }
+        if (!esUltimoModelo) {
+          break; // Intentar siguiente modelo
+        }
 
-      // Si es error 404 (modelo no encontrado), continuar con el siguiente
-      if (statusCode === 404) {
-        continue;
-      }
-
-      // Si es error 401 (no autorizado)
-      if (statusCode === 401) {
-        console.error(`❌ Error de autenticación con el servicio de IA`);
-        throw new Error('Error de autenticación con el servicio de IA');
-      }
-
-      // Si no es el último modelo, continuar con el siguiente
-      if (i < modelos.length - 1) {
-        continue;
+        throw new Error(`No se pudo conectar con Gemini: ${apiError.message}`);
       }
     }
   }
 
-  // Si todos los modelos fallaron
-  throw new Error(`No se pudo conectar con el servicio de IA.`);
-}
-
-// Función principal de consulta a IA
-async function llamarGemini(prompt, maxTokens = 2000) {
-  return await llamarOpenRouter(prompt, maxTokens);
+  throw new Error('No se pudo conectar con el servicio de IA.');
 }
 
 // ===== FUNCIÓN PARA BUSCAR HIJOS DE UN PADRE =====

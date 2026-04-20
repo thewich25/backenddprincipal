@@ -1,22 +1,12 @@
-// Configurar dotenv sin logs - silenciar temporalmente todos los métodos de consola
-const originalLog = console.log;
-const originalInfo = console.info;
-const originalWarn = console.warn;
-console.log = () => {};
-console.info = () => {};
-console.warn = () => {};
-require('dotenv').config();
-console.log = originalLog;
-console.info = originalInfo;
-console.warn = originalWarn;
 const mysql = require('mysql2');
+require('dotenv').config();
 
-// Fallbacks para producción si no existe .env
-const DB_HOST = process.env.DB_HOST || 'localhost';
-const DB_USER = process.env.DB_USER || 'root';
-const DB_PASSWORD = process.env.DB_PASSWORD || 'root';
-const DB_NAME = process.env.DB_NAME || 'unidad_educativa';
-const DB_PORT = process.env.DB_PORT || 3306;
+// Solo variables de entorno definidas en .env / entorno del servidor
+const DB_HOST = process.env.DB_HOST;
+const DB_USER = process.env.DB_USER;
+const DB_PASSWORD = process.env.DB_PASSWORD;
+const DB_NAME = process.env.DB_NAME;
+const DB_PORT = parseInt(process.env.DB_PORT || '3306', 10);
 
 const pool = mysql.createPool({
   host: DB_HOST,

@@ -1,7 +1,7 @@
 node_modules/
 
 # Entorno local
-
+.env
 .env.local
 .env.*.local
 

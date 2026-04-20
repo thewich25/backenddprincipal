@@ -38,15 +38,20 @@ function normalizarTextoConsulta(consulta) {
 }
 
 // Clave Google Gemini - Agente Director/Secretaria
-const GEMINI_API_KEY = 'AIzaSyD5LsSl0NUEsXGlQHANqsmcLMO-X_3deew';
+const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
+const GEMINI_LANGCHAIN_MODEL = (process.env.GEMINI_LANGCHAIN_MODEL || process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
 
 // Configurar LLM usando Google Gemini
 const llm = new ChatGoogleGenerativeAI({
   apiKey: GEMINI_API_KEY,
-  model: 'gemini-2.5-flash',
+  model: GEMINI_LANGCHAIN_MODEL,
   temperature: 0.1,
   maxOutputTokens: 2000
 });
+
+if (!GEMINI_API_KEY) {
+  throw new Error('Falta GEMINI_API_KEY para agenteInteligenteLangChain.');
+}
 
 // ===== HERRAMIENTAS PARA CONSULTAS ADMINISTRATIVAS =====
 
